@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ising 模型相變 — 2D Ising Model Monte Carlo</title>
+<style>
+:root{--bg:#101014;--panel:#1a1a21;--ink:#ececf1;--muted:#a2a2b0;--acc:#ff5964;--acc2:#4cc9f0;--line:#2c2c38}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header,main,footer{max-width:1060px;margin:0 auto;padding:16px}
+h1{font-size:1.6rem;margin:.2em 0}.sub{color:var(--muted);margin:.2em 0 1em}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:880px){.grid{grid-template-columns:1.25fr 1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+canvas{width:100%;height:auto;display:block;background:#0a0a0e;border-radius:10px;image-rendering:pixelated}
+#chart{image-rendering:auto}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+button{background:#24242e;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 14px;font-size:.95rem;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--acc);outline:none}
+button.primary{background:var(--acc);color:#fff;font-weight:700;border-color:transparent}
+button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+label{display:block;font-size:.9rem;color:var(--muted);margin:10px 0 2px}
+label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range],select{width:100%;accent-color:var(--acc)}
+select{background:#24242e;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px}
+.stat{background:#0a0a0e;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.stat .k{font-size:.78rem;color:var(--muted)}.stat .v{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.note{font-size:.86rem;color:var(--muted)}footer{color:var(--muted);font-size:.85rem;border-top:1px solid var(--line)}
+code{color:var(--acc2)}
+.phase{font-weight:700}
+</style>
+</head>
+<body>
+<header>
+<h1>🧲 Ising 模型：磁鐵的相變</h1>
+<p class="sub">每個格點是一顆只能朝上／朝下的自旋，喜歡與鄰居同向、卻被熱擾動打亂。溫度跨過臨界點 Tc ≈ 2.269（Onsager 精確解）時，磁化強度突然消失——用 Metropolis Monte Carlo 即時模擬，不是預錄動畫。</p>
+</header>
+<main>
+<div class="grid">
+<section class="card" aria-label="自旋晶格">
+<canvas id="board" width="576" height="576" role="img" aria-label="Ising 自旋晶格畫布，紅色朝上、藍色朝下"></canvas>
+<div class="row">
+<button id="btnPlay" class="primary" type="button">⏸ 暫停</button>
+<button id="btnHot" type="button">🔥 熱啟動（隨機）</button>
+<button id="btnCold" type="button">❄ 冷啟動（全朝上）</button>
+<button id="btnStep" type="button">⏭ 單步掃描</button>
+</div>
+<div class="stats">
+<div class="stat"><div class="k">溫度 T（k<sub>B</sub>=1）</div><div class="v" id="stTemp">—</div></div>
+<div class="stat"><div class="k">磁化強度 m</div><div class="v" id="stMag">—</div></div>
+<div class="stat"><div class="k">|m| 時間平均</div><div class="v" id="stMagAvg">—</div></div>
+<div class="stat"><div class="k">每自旋能量 e</div><div class="v" id="stEnergy">—</div></div>
+<div class="stat"><div class="k">接受率（Metropolis）</div><div class="v" id="stAccept">—</div></div>
+<div class="stat"><div class="k">Monte Carlo 掃描數</div><div class="v" id="stSweeps">0</div></div>
+<div class="stat"><div class="k">相態判斷</div><div class="v phase" id="stPhase">—</div></div>
+<div class="stat"><div class="k">最近團簇大小（Wolff）</div><div class="v" id="stCluster">—</div></div>
+</div>
+<p class="note">紅 = 自旋朝上（+1），藍 = 朝下（−1），週期性邊界。低溫時整片同色（鐵磁相），高溫時紅藍混雜（順磁相），Tc 附近出現各尺度的分形團簇——臨界慢化讓 Metropolis 變得很慢，可切換 Wolff 團簇翻轉加速。</p>
+</section>
+<section class="card" aria-label="控制與掃描圖">
+<h2 style="margin-top:0">參數</h2>
+<label for="rngTemp">溫度 T <b id="valTemp"></b></label>
+<input id="rngTemp" type="range" min="0.1" max="5" step="0.01" value="2.27">
+<div class="row" role="group" aria-label="溫度預設">
+<button type="button" data-temp="1.0">T=1.0 低溫</button>
+<button type="button" data-temp="2.269">T=Tc 臨界</button>
+<button type="button" data-temp="3.5">T=3.5 高溫</button>
+</div>
+<label for="rngField">外加磁場 h <b id="valField"></b></label>
+<input id="rngField" type="range" min="-1" max="1" step="0.05" value="0">
+<label for="selSize">晶格大小</label>
+<select id="selSize">
+<option value="32">32 × 32</option>
+<option value="64" selected>64 × 64</option>
+<option value="96">96 × 96</option>
+<option value="128">128 × 128</option>
+</select>
+<label for="selAlgo">演算法</label>
+<select id="selAlgo">
+<option value="metropolis" selected>Metropolis 單自旋翻轉</option>
+<option value="wolff">Wolff 團簇翻轉（h=0 時）</option>
+</select>
+<label for="rngSpeed">每幀掃描次數 <b id="valSpeed"></b></label>
+<input id="rngSpeed" type="range" min="1" max="60" step="1" value="6">
+<h3>磁化強度 vs 溫度掃描</h3>
+<canvas id="chart" width="520" height="300" role="img" aria-label="磁化強度對溫度曲線圖，標示臨界溫度"></canvas>
+<div class="row">
+<button id="btnSweep" type="button">📈 執行溫度掃描（T=0.5…4.5）</button>
+<button id="btnClearSweep" type="button">清除曲線</button>
+</div>
+<p class="note" id="sweepNote">掃描使用目前晶格大小的獨立副本，每個溫度點先平衡再取樣 |m| 平均；虛線為 Onsager Tc = 2/ln(1+√2) ≈ 2.269，曲線為 Yang 自發磁化精確解（熱力學極限）。有限晶格的轉變會被抹平、位置也會偏移——這是<strong>有限尺寸效應</strong>，晶格越大越接近精確曲線。</p>
+<p class="note">Wolff 演算法在 h ≠ 0 時不適用（需幽靈自旋技巧），本頁此時自動退回 Metropolis 並在相態欄註明。能量單位 J = 1、k<sub>B</sub> = 1。</p>
+</section>
+</div>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本頁為教育用途的統計物理模擬。2D Ising 模型是真實磁性材料的高度簡化（僅最近鄰耦合、二值自旋、無量子效應）；Tc ≈ 2.269 與 Yang 曲線為無限大晶格的精確結果，有限晶格模擬存在有限尺寸效應與 Monte Carlo 取樣誤差，讀數僅具定性／教學意義。</p>
+</footer>
+<script>
+"use strict";
+/* ---------- core math (pure, testable) ----------
+   H = -J sum_<ij> s_i s_j - h sum_i s_i,  J=1, kB=1, periodic BC. */
+var TC=2/Math.log(1+Math.sqrt(2)); /* Onsager 2.269185... */
+function mulberry32(seed){
+  var a=seed>>>0;
+  return function(){
+    a|=0;a=a+0x6D2B79F5|0;
+    var t=Math.imul(a^a>>>15,1|a);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return ((t^t>>>14)>>>0)/4294967296;
+  };
+}
+function createLattice(n,mode,rng){
+  rng=rng||Math.random;
+  var lat=new Int8Array(n*n),i;
+  for(i=0;i<n*n;i++){
+    if(mode==="cold")lat[i]=1;
+    else if(mode==="cold-down")lat[i]=-1;
+    else lat[i]=rng()<0.5?1:-1;
+  }
+  return lat;
+}
+function magnetization(lat){
+  var s=0;for(var i=0;i<lat.length;i++)s+=lat[i];
+  return s/lat.length;
+}
+function energyPerSpin(lat,n,h){
+  h=h||0;var e=0,x,y;
+  for(y=0;y<n;y++)for(x=0;x<n;x++){
+    var s=lat[y*n+x];
+    e-=s*lat[y*n+((x+1)%n)];        /* right bond, counted once */
+    e-=s*lat[((y+1)%n)*n+x];        /* down bond, counted once */
+    e-=h*s;
+  }
+  return e/(n*n);
+}
+/* One Metropolis sweep = n*n single-spin flip attempts. Returns accept count. */
+function metropolisSweep(lat,n,T,h,rng){
+  rng=rng||Math.random;h=h||0;
+  var accepted=0,total=n*n,i;
+  /* precompute Boltzmann factors for dE = 2*s*(nbrSum+h); nbrSum in -4..4 step2 */
+  for(i=0;i<total;i++){
+    var x=(rng()*n)|0,y=(rng()*n)|0,idx=y*n+x,s=lat[idx];
+    var nbr=lat[y*n+((x+1)%n)]+lat[y*n+((x-1+n)%n)]
+           +lat[((y+1)%n)*n+x]+lat[((y-1+n)%n)*n+x];
+    var dE=2*s*(nbr+h);
+    if(dE<=0||rng()<Math.exp(-dE/T)){lat[idx]=-s;accepted++;}
+  }
+  return accepted;
+}
+/* One Wolff cluster flip (valid at h=0). Returns cluster size. */
+function wolffStep(lat,n,T,rng){
+  rng=rng||Math.random;
+  var pAdd=1-Math.exp(-2/T);
+  var start=(rng()*n*n)|0,target=lat[start];
+  var inCluster=new Uint8Array(n*n),stack=[start],size=0;
+  inCluster[start]=1;
+  while(stack.length){
+    var idx=stack.pop();size++;lat[idx]=-target;
+    var x=idx%n,y=(idx/n)|0;
+    var nb=[y*n+((x+1)%n),y*n+((x-1+n)%n),((y+1)%n)*n+x,((y-1+n)%n)*n+x];
+    for(var k=0;k<4;k++){
+      var j=nb[k];
+      if(!inCluster[j]&&lat[j]===target&&rng()<pAdd){inCluster[j]=1;stack.push(j);}
+    }
+  }
+  return size;
+}
+/* Yang spontaneous magnetization (thermodynamic limit), 0 above Tc. */
+function yangMagnetization(T){
+  if(T>=TC)return 0;
+  var s=Math.sinh(2/T);
+  return Math.pow(1-Math.pow(s,-4),1/8);
+}
+function phaseLabel(T,h){
+  if(h!==0)return "外場極化（無真正相變）";
+  if(T<TC*0.92)return "鐵磁相（有序）";
+  if(T>TC*1.08)return "順磁相（無序）";
+  return "臨界區（長程漲落）";
+}
+/* Temperature sweep on an independent lattice; returns [{T,mAbs,e}]. */
+function runSweep(opts){
+  opts=opts||{};
+  var n=opts.n||32,h=opts.h||0,rng=opts.rng||mulberry32(opts.seed==null?12345:opts.seed);
+  var temps=opts.temps||defaultSweepTemps();
+  var equil=opts.equil==null?120:opts.equil,measure=opts.measure==null?120:opts.measure;
+  var lat=createLattice(n,"cold",rng),out=[],i,j;
+  for(i=0;i<temps.length;i++){
+    var T=temps[i];
+    for(j=0;j<equil;j++)metropolisSweep(lat,n,T,h,rng);
+    var mSum=0,eSum=0;
+    for(j=0;j<measure;j++){
+      metropolisSweep(lat,n,T,h,rng);
+      mSum+=Math.abs(magnetization(lat));eSum+=energyPerSpin(lat,n,h);
+    }
+    out.push({T:T,mAbs:mSum/measure,e:eSum/measure});
+  }
+  return out;
+}
+function defaultSweepTemps(){
+  var t=[],T;
+  for(T=0.5;T<=4.51;T+=0.25)t.push(Math.round(T*100)/100);
+  return t;
+}
+
+/* ---------- UI state ---------- */
+var state={n:64,lat:null,T:2.27,h:0,algo:"metropolis",speed:6,playing:true,
+  sweeps:0,acceptRate:null,clusterSize:null,magAvg:0,magSamples:0,sweepData:[],
+  rng:mulberry32((Date.now()%2147483647)||1)};
+function resetLattice(mode){
+  state.lat=createLattice(state.n,mode||"hot",state.rng);
+  state.sweeps=0;state.magAvg=0;state.magSamples=0;state.acceptRate=null;state.clusterSize=null;
+}
+function effectiveAlgo(){
+  return (state.algo==="wolff"&&state.h===0)?"wolff":"metropolis";
+}
+function stepOnce(){
+  if(effectiveAlgo()==="wolff"){
+    /* a few cluster flips ~ one sweep worth of spins */
+    var flipped=0,guard=0;
+    while(flipped<state.n*state.n&&guard<10000){
+      state.clusterSize=wolffStep(state.lat,state.n,state.T,state.rng);
+      flipped+=state.clusterSize;guard++;
+    }
+    state.acceptRate=null;
+  }else{
+    var acc=metropolisSweep(state.lat,state.n,state.T,state.h,state.rng);
+    state.acceptRate=acc/(state.n*state.n);
+    state.clusterSize=null;
+  }
+  state.sweeps++;
+  var m=Math.abs(magnetization(state.lat));
+  state.magSamples++;state.magAvg+=(m-state.magAvg)/Math.min(state.magSamples,400);
+  return state.lat;
+}
+function setTemperature(T){state.T=T;state.magAvg=0;state.magSamples=0;syncLabels();renderStats();}
+function setField(h){state.h=h;syncLabels();renderStats();}
+
+/* ---------- DOM ---------- */
+var $=function(id){return document.getElementById(id);};
+var canvas=$("board"),ctx=null,chart=$("chart"),cctx=null;
+try{ctx=canvas&&canvas.getContext?canvas.getContext("2d"):null;}catch(e){ctx=null;}
+try{cctx=chart&&chart.getContext?chart.getContext("2d"):null;}catch(e){cctx=null;}
+function fmt(x,n){return isFinite(x)?x.toFixed(n==null?3:n):"—";}
+function syncLabels(){
+  var set=function(id,t){var e=$(id);if(e)e.textContent=t;};
+  set("valTemp","T = "+fmt(state.T,2)+(Math.abs(state.T-TC)<0.02?"（≈ Tc）":""));
+  set("valField","h = "+fmt(state.h,2));
+  set("valSpeed",state.speed+" 次/幀");
+}
+function renderStats(){
+  var set=function(id,t){var e=$(id);if(e)e.textContent=t;};
+  if(!state.lat)return;
+  set("stTemp",fmt(state.T,3));
+  set("stMag",fmt(magnetization(state.lat),3));
+  set("stMagAvg",state.magSamples?fmt(state.magAvg,3):"—");
+  set("stEnergy",fmt(energyPerSpin(state.lat,state.n,state.h),3));
+  set("stAccept",state.acceptRate==null?"—（Wolff）":fmt(state.acceptRate*100,1)+" %");
+  set("stSweeps",String(state.sweeps));
+  set("stPhase",phaseLabel(state.T,state.h)
+    +(state.algo==="wolff"&&state.h!==0?"；Wolff 已退回 Metropolis":""));
+  set("stCluster",state.clusterSize==null?"—":String(state.clusterSize));
+}
+function draw(){
+  if(!ctx||!state.lat)return;
+  var W=canvas.width,cell=W/state.n;
+  for(var y=0;y<state.n;y++)for(var x=0;x<state.n;x++){
+    ctx.fillStyle=state.lat[y*state.n+x]>0?"#ff5964":"#38618c";
+    ctx.fillRect(Math.floor(x*cell),Math.floor(y*cell),Math.ceil(cell),Math.ceil(cell));
+  }
+}
+function drawChart(){
+  if(!cctx)return;
+  var W=chart.width,H=chart.height,padL=44,padB=30,padT=12,padR=10;
+  var tMin=0.4,tMax=4.6;
+  var X=function(T){return padL+(T-tMin)/(tMax-tMin)*(W-padL-padR);};
+  var Y=function(m){return H-padB-m*(H-padB-padT);};
+  cctx.fillStyle="#0a0a0e";cctx.fillRect(0,0,W,H);
+  cctx.strokeStyle="#2c2c38";cctx.fillStyle="#a2a2b0";cctx.font="11px system-ui";
+  [0,0.5,1].forEach(function(m){
+    cctx.beginPath();cctx.moveTo(padL,Y(m));cctx.lineTo(W-padR,Y(m));cctx.stroke();
+    cctx.fillText(m.toFixed(1),14,Y(m)+4);
+  });
+  [1,2,3,4].forEach(function(T){cctx.fillText("T="+T,X(T)-10,H-10);});
+  cctx.fillText("|m|",14,padT+2);
+  /* Yang exact curve */
+  cctx.strokeStyle="#4cc9f0";cctx.lineWidth=2;cctx.beginPath();
+  for(var T=tMin;T<=tMax;T+=0.02){
+    var px=X(T),py=Y(yangMagnetization(T));
+    if(T===tMin)cctx.moveTo(px,py);else cctx.lineTo(px,py);
+  }
+  cctx.stroke();
+  /* Tc dashed line */
+  cctx.strokeStyle="#ffd166";cctx.setLineDash([5,4]);cctx.beginPath();
+  cctx.moveTo(X(TC),padT);cctx.lineTo(X(TC),H-padB);cctx.stroke();cctx.setLineDash([]);
+  cctx.fillStyle="#ffd166";cctx.fillText("Tc≈2.269",X(TC)+5,padT+12);
+  /* current T marker */
+  cctx.strokeStyle="rgba(255,89,100,0.6)";cctx.beginPath();
+  cctx.moveTo(X(state.T),padT);cctx.lineTo(X(state.T),H-padB);cctx.stroke();
+  /* sweep points */
+  cctx.fillStyle="#ff5964";
+  state.sweepData.forEach(function(p){
+    cctx.beginPath();cctx.arc(X(p.T),Y(Math.min(1,p.mAbs)),3.4,0,6.2832);cctx.fill();
+  });
+  cctx.fillStyle="#a2a2b0";
+  cctx.fillText("藍線：Yang 精確解（無限晶格）　紅點：本頁 Monte Carlo",padL,padT+2);
+}
+function frame(){
+  if(state.playing){
+    for(var i=0;i<state.speed;i++)stepOnce();
+    draw();renderStats();
+  }
+  if(typeof requestAnimationFrame!=="undefined")requestAnimationFrame(frame);
+}
+var rngTemp=$("rngTemp");
+if(rngTemp)rngTemp.addEventListener("input",function(){setTemperature(parseFloat(rngTemp.value));drawChart();});
+var rngField=$("rngField");
+if(rngField)rngField.addEventListener("input",function(){setField(parseFloat(rngField.value));});
+var rngSpeed=$("rngSpeed");
+if(rngSpeed)rngSpeed.addEventListener("input",function(){state.speed=parseInt(rngSpeed.value,10);syncLabels();});
+var selSize=$("selSize");
+if(selSize)selSize.addEventListener("change",function(){
+  state.n=parseInt(selSize.value,10);resetLattice("hot");draw();renderStats();
+});
+var selAlgo=$("selAlgo");
+if(selAlgo)selAlgo.addEventListener("change",function(){state.algo=selAlgo.value;renderStats();});
+Array.prototype.forEach.call(document.querySelectorAll("[data-temp]"),function(b){
+  b.addEventListener("click",function(){
+    var T=parseFloat(b.getAttribute("data-temp"));
+    if(rngTemp)rngTemp.value=T;
+    setTemperature(T);drawChart();
+  });
+});
+var btnPlay=$("btnPlay");
+if(btnPlay)btnPlay.addEventListener("click",function(){
+  state.playing=!state.playing;
+  btnPlay.textContent=state.playing?"⏸ 暫停":"▶ 播放";
+});
+var btnHot=$("btnHot");
+if(btnHot)btnHot.addEventListener("click",function(){resetLattice("hot");draw();renderStats();});
+var btnCold=$("btnCold");
+if(btnCold)btnCold.addEventListener("click",function(){resetLattice("cold");draw();renderStats();});
+var btnStep=$("btnStep");
+if(btnStep)btnStep.addEventListener("click",function(){stepOnce();draw();renderStats();});
+var btnSweep=$("btnSweep");
+if(btnSweep)btnSweep.addEventListener("click",function(){
+  btnSweep.disabled=true;btnSweep.textContent="📈 掃描計算中…";
+  setTimeout(function(){
+    state.sweepData=runSweep({n:Math.min(state.n,64),h:state.h,seed:987654321});
+    drawChart();
+    btnSweep.disabled=false;btnSweep.textContent="📈 執行溫度掃描（T=0.5…4.5）";
+    var note=$("sweepNote");
+    if(note)note.textContent="掃描完成："+state.sweepData.length+" 個溫度點（晶格 "
+      +Math.min(state.n,64)+"×"+Math.min(state.n,64)+"，h="+fmt(state.h,2)
+      +"）。紅點與藍色 Yang 精確曲線的差異即有限尺寸效應與取樣誤差；Tc 虛線為 Onsager 精確值 2.269。";
+  },30);
+});
+var btnClear=$("btnClearSweep");
+if(btnClear)btnClear.addEventListener("click",function(){state.sweepData=[];drawChart();});
+resetLattice("hot");syncLabels();draw();drawChart();renderStats();
+if(typeof requestAnimationFrame!=="undefined")requestAnimationFrame(frame);
+
+window.__app={TC:TC,mulberry32:mulberry32,createLattice:createLattice,
+  magnetization:magnetization,energyPerSpin:energyPerSpin,
+  metropolisSweep:metropolisSweep,wolffStep:wolffStep,
+  yangMagnetization:yangMagnetization,phaseLabel:phaseLabel,
+  runSweep:runSweep,defaultSweepTemps:defaultSweepTemps,
+  state:state,resetLattice:resetLattice,stepOnce:stepOnce,
+  setTemperature:setTemperature,setField:setField,effectiveAlgo:effectiveAlgo};
+</script>
+</body>
+</html>
+</atem:parameter>
+</atem:invoke>
+</atem:function_calls>
